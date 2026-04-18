@@ -1,0 +1,547 @@
+/* PCNS — Precision Campus Navigation System
+ * Pure vanilla JS. Outdoor GPS -> NFC handover -> Indoor PDR.
+ */
+(() => {
+  "use strict";
+
+  // ---------- Config ----------
+  const ADMIN_PASSWORD = "amity2026"; // change in localStorage key 'pcns.adminPass' via admin later
+  const ARRIVAL_RADIUS_M = 5;
+  const DEFAULT_STEP_LENGTH_M = 0.7; // ~average
+  const STEP_ACCEL_THRESHOLD = 11.5; // m/s^2 magnitude threshold
+  const STEP_MIN_INTERVAL_MS = 280;
+  const AMITY_NOIDA_CENTER = [28.5440, 77.3350];
+
+  const LS = {
+    landmarks: "pcns.landmarks",
+    adminPass: "pcns.adminPass",
+  };
+
+  // ---------- State ----------
+  const state = {
+    mode: "OUTDOOR", // OUTDOOR | INDOOR
+    userLatLng: null,
+    selectedLandmarkId: null,
+    arrivedGateId: null,
+    // PDR
+    anchor: null,            // { lat, lng, floor, label }
+    heading: 0,              // degrees 0..359
+    stepCount: 0,
+    pdrOffsetMeters: { x: 0, y: 0 }, // accumulated E/N offset from anchor
+    lastStepTs: 0,
+    // Floor plan
+    floorGeo: null,
+    // Markers
+    userMarker: null,
+    headingMarker: null,
+    landmarkMarkers: new Map(),
+    watchId: null,
+  };
+
+  // ---------- Storage ----------
+  const loadLandmarks = () => {
+    try { return JSON.parse(localStorage.getItem(LS.landmarks)) || []; }
+    catch { return []; }
+  };
+  const saveLandmarks = (arr) => localStorage.setItem(LS.landmarks, JSON.stringify(arr));
+
+  // ---------- Geo utils ----------
+  const R = 6371000; // meters
+  const toRad = d => d * Math.PI / 180;
+  const toDeg = r => r * 180 / Math.PI;
+
+  function haversine(a, b) {
+    const dLat = toRad(b.lat - a.lat);
+    const dLng = toRad(b.lng - a.lng);
+    const la1 = toRad(a.lat), la2 = toRad(b.lat);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+
+  // offset in meters (eastMeters, northMeters) added to a lat/lng
+  function offsetLatLng(lat, lng, eastMeters, northMeters) {
+    const dLat = (northMeters / R) * (180 / Math.PI);
+    const dLng = (eastMeters / (R * Math.cos(toRad(lat)))) * (180 / Math.PI);
+    return { lat: lat + dLat, lng: lng + dLng };
+  }
+
+  // Parse "lat,lng" or Google Maps URL
+  function parseCoords(text) {
+    if (!text) return null;
+    const s = text.trim();
+    // simple "lat, lng"
+    let m = s.match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+    // Google Maps @lat,lng,zoom
+    const gm = s.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+    // q=lat,lng
+    const qm = s.match(/[?&]q=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+    const mm = gm || qm || m;
+    if (!mm) return null;
+    const lat = parseFloat(mm[1]), lng = parseFloat(mm[2]);
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    return { lat, lng };
+  }
+
+  // ---------- Map ----------
+  const map = L.map("map", { zoomControl: true, attributionControl: true })
+    .setView(AMITY_NOIDA_CENTER, 17);
+
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 20,
+    attribution: "© OpenStreetMap",
+  }).addTo(map);
+
+  function setUserPosition(lat, lng, { pan = true } = {}) {
+    state.userLatLng = { lat, lng };
+    const icon = L.divIcon({
+      className: "",
+      html: `<div class="user-marker ${state.mode === "INDOOR" ? "indoor" : ""}"></div>`,
+      iconSize: [18, 18], iconAnchor: [9, 9],
+    });
+    if (!state.userMarker) {
+      state.userMarker = L.marker([lat, lng], { icon }).addTo(map);
+    } else {
+      state.userMarker.setLatLng([lat, lng]);
+      state.userMarker.setIcon(icon);
+    }
+    if (pan) map.setView([lat, lng], Math.max(map.getZoom(), state.mode === "INDOOR" ? 20 : 18));
+  }
+
+  // ---------- Landmarks ----------
+  function renderLandmarkMarkers() {
+    state.landmarkMarkers.forEach(m => map.removeLayer(m));
+    state.landmarkMarkers.clear();
+    loadLandmarks().forEach(lm => {
+      const m = L.circleMarker([lm.lat, lm.lng], {
+        radius: 8, color: "#9B30FF", fillColor: "#b769ff", fillOpacity: 0.9, weight: 2,
+      }).bindPopup(`<b>${escapeHtml(lm.name)}</b><br/>${lm.lat.toFixed(5)}, ${lm.lng.toFixed(5)}`);
+      m.addTo(map);
+      state.landmarkMarkers.set(lm.id, m);
+    });
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c]));
+  }
+
+  // ---------- Search ----------
+  const $ = sel => document.querySelector(sel);
+  const searchInput = $("#searchInput");
+  const searchResults = $("#searchResults");
+
+  function refreshSearch() {
+    const q = searchInput.value.trim().toLowerCase();
+    const here = state.userLatLng;
+    const items = loadLandmarks()
+      .map(lm => ({
+        ...lm,
+        dist: here ? haversine(here, lm) : null,
+      }))
+      .filter(lm => !q || lm.name.toLowerCase().includes(q))
+      .sort((a, b) => (a.dist ?? Infinity) - (b.dist ?? Infinity))
+      .slice(0, 20);
+
+    searchResults.innerHTML = items.map(lm => `
+      <li data-id="${lm.id}" data-testid="search-result-${lm.id}">
+        <span>${escapeHtml(lm.name)}</span>
+        <span class="dist">${lm.dist != null ? Math.round(lm.dist) + " m" : ""}</span>
+      </li>`).join("");
+
+    searchResults.querySelectorAll("li").forEach(li => {
+      li.addEventListener("click", () => selectLandmark(li.dataset.id));
+    });
+  }
+
+  function selectLandmark(id) {
+    const lm = loadLandmarks().find(x => x.id === id);
+    if (!lm) return;
+    state.selectedLandmarkId = id;
+    map.setView([lm.lat, lm.lng], 19);
+    const marker = state.landmarkMarkers.get(id);
+    if (marker) marker.openPopup();
+    searchInput.value = lm.name;
+    searchResults.innerHTML = "";
+    checkArrival();
+  }
+
+  searchInput.addEventListener("input", refreshSearch);
+  searchInput.addEventListener("focus", refreshSearch);
+
+  // ---------- Arrival check ----------
+  function checkArrival() {
+    if (state.mode !== "OUTDOOR" || !state.userLatLng || !state.selectedLandmarkId) return;
+    const lm = loadLandmarks().find(x => x.id === state.selectedLandmarkId);
+    if (!lm) return;
+    const d = haversine(state.userLatLng, lm);
+    if (d <= ARRIVAL_RADIUS_M && state.arrivedGateId !== lm.id) {
+      state.arrivedGateId = lm.id;
+      showToast();
+    }
+  }
+
+  function showToast() {
+    const t = $("#arrivalToast");
+    t.hidden = false;
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => (t.hidden = true), 6000);
+  }
+
+  // ---------- Outdoor: Geolocation ----------
+  function startGeoWatch() {
+    if (!navigator.geolocation) return;
+    if (state.watchId != null) return;
+    state.watchId = navigator.geolocation.watchPosition(
+      pos => {
+        if (state.mode !== "OUTDOOR") return;
+        setUserPosition(pos.coords.latitude, pos.coords.longitude, { pan: false });
+        checkArrival();
+        refreshSearch();
+      },
+      () => { /* permission denied — user can still use simulation */ },
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
+    );
+  }
+  function stopGeoWatch() {
+    if (state.watchId != null) {
+      navigator.geolocation.clearWatch(state.watchId);
+      state.watchId = null;
+    }
+  }
+
+  // ---------- NFC Handover ----------
+  async function startNfcScan() {
+    if (!("NDEFReader" in window)) {
+      alert("Web NFC not supported on this device/browser. Use Debug → Simulate NFC Tap.");
+      return;
+    }
+    try {
+      const reader = new window.NDEFReader();
+      await reader.scan();
+      reader.onreading = (event) => {
+        for (const rec of event.message.records) {
+          if (rec.recordType === "text" || rec.mediaType === "application/json") {
+            try {
+              const text = new TextDecoder().decode(rec.data);
+              const payload = JSON.parse(text);
+              handleNfcPayload(payload);
+              return;
+            } catch (e) { /* try next record */ }
+          }
+        }
+        alert("NFC tag read but no valid JSON payload found.");
+      };
+    } catch (e) {
+      alert("NFC scan failed: " + e.message);
+    }
+  }
+
+  function handleNfcPayload(p) {
+    if (typeof p?.lat !== "number" || typeof p?.lng !== "number") {
+      alert("Invalid NFC payload. Expected {lat, lng, floor, label}.");
+      return;
+    }
+    enterIndoorMode(p);
+  }
+
+  // ---------- Indoor / PDR ----------
+  function enterIndoorMode(anchor) {
+    state.mode = "INDOOR";
+    state.anchor = { lat: anchor.lat, lng: anchor.lng, floor: anchor.floor ?? 1, label: anchor.label || "" };
+    state.stepCount = 0;
+    state.pdrOffsetMeters = { x: 0, y: 0 };
+    $("#hudMode").textContent = `INDOOR${anchor.label ? " • " + anchor.label : ""}`;
+    $("#hudMode").classList.add("indoor");
+    $("#arrivalToast").hidden = true;
+    setUserPosition(state.anchor.lat, state.anchor.lng, { pan: true });
+    loadFloorGeo();
+    startSensors();
+  }
+
+  function exitIndoorMode() {
+    state.mode = "OUTDOOR";
+    state.anchor = null;
+    $("#hudMode").textContent = "OUTDOOR";
+    $("#hudMode").classList.remove("indoor");
+    clearFloorGeo();
+    stopSensors();
+  }
+
+  function updatePdrPosition() {
+    if (state.mode !== "INDOOR" || !state.anchor) return;
+    const { x, y } = state.pdrOffsetMeters;
+    let { lat, lng } = offsetLatLng(state.anchor.lat, state.anchor.lng, x, y);
+    // path snapping
+    const snapped = snapToHallway(lat, lng);
+    if (snapped) ({ lat, lng } = snapped);
+    setUserPosition(lat, lng, { pan: false });
+  }
+
+  function addStep() {
+    state.stepCount += 1;
+    const theta = toRad(state.heading); // 0° = North (heading convention)
+    // East = sin(theta), North = cos(theta); step length fixed for simplicity
+    const dx = DEFAULT_STEP_LENGTH_M * Math.sin(theta); // east
+    const dy = DEFAULT_STEP_LENGTH_M * Math.cos(theta); // north
+    state.pdrOffsetMeters.x += dx;
+    state.pdrOffsetMeters.y += dy;
+    $("#hudSteps").textContent = String(state.stepCount);
+    updatePdrPosition();
+  }
+
+  function setHeading(deg) {
+    state.heading = ((deg % 360) + 360) % 360;
+    $("#hudHeading").textContent = Math.round(state.heading) + "°";
+  }
+
+  // ---------- Sensors ----------
+  let motionHandler = null, orientHandler = null;
+
+  async function startSensors() {
+    // iOS permission
+    try {
+      if (typeof DeviceMotionEvent !== "undefined" &&
+          typeof DeviceMotionEvent.requestPermission === "function") {
+        await DeviceMotionEvent.requestPermission();
+      }
+      if (typeof DeviceOrientationEvent !== "undefined" &&
+          typeof DeviceOrientationEvent.requestPermission === "function") {
+        await DeviceOrientationEvent.requestPermission();
+      }
+    } catch { /* ignore */ }
+
+    motionHandler = (e) => {
+      const a = e.accelerationIncludingGravity || e.acceleration;
+      if (!a) return;
+      const mag = Math.sqrt((a.x||0)**2 + (a.y||0)**2 + (a.z||0)**2);
+      const now = Date.now();
+      if (mag > STEP_ACCEL_THRESHOLD && (now - state.lastStepTs) > STEP_MIN_INTERVAL_MS) {
+        state.lastStepTs = now;
+        addStep();
+      }
+    };
+    orientHandler = (e) => {
+      // webkitCompassHeading (iOS) gives true heading; alpha is device-relative
+      const h = (typeof e.webkitCompassHeading === "number")
+        ? e.webkitCompassHeading
+        : (typeof e.alpha === "number" ? 360 - e.alpha : null);
+      if (h != null) setHeading(h);
+    };
+    window.addEventListener("devicemotion", motionHandler);
+    window.addEventListener("deviceorientation", orientHandler);
+  }
+
+  function stopSensors() {
+    if (motionHandler) window.removeEventListener("devicemotion", motionHandler);
+    if (orientHandler) window.removeEventListener("deviceorientation", orientHandler);
+    motionHandler = orientHandler = null;
+  }
+
+  // ---------- Floor GeoJSON + path snapping ----------
+  let floorLayer = null;
+
+  async function loadFloorGeo() {
+    try {
+      const res = await fetch("demo-floor.geojson");
+      const geo = await res.json();
+      state.floorGeo = geo;
+      if (floorLayer) map.removeLayer(floorLayer);
+      floorLayer = L.geoJSON(geo, {
+        style: (f) => f.properties?.type === "wall"
+          ? { color: "#9B30FF", weight: 1, fillColor: "#241238", fillOpacity: 0.5 }
+          : { color: "#f5f2ff", weight: 2, dashArray: "4 4" },
+      }).addTo(map);
+    } catch (e) { /* optional */ }
+  }
+  function clearFloorGeo() {
+    if (floorLayer) { map.removeLayer(floorLayer); floorLayer = null; }
+    state.floorGeo = null;
+  }
+
+  function pointInPolygon(pt, poly) {
+    // poly: array of [lng, lat]
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i][0], yi = poly[i][1];
+      const xj = poly[j][0], yj = poly[j][1];
+      const intersect = ((yi > pt[1]) !== (yj > pt[1])) &&
+        (pt[0] < (xj - xi) * (pt[1] - yi) / ((yj - yi) || 1e-12) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  function nearestPointOnSegment(p, a, b) {
+    // p, a, b as [lng, lat] (approximate planar for small scales)
+    const ax = a[0], ay = a[1], bx = b[0], by = b[1], px = p[0], py = p[1];
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx*dx + dy*dy || 1e-18;
+    let t = ((px - ax) * dx + (py - ay) * dy) / len2;
+    t = Math.max(0, Math.min(1, t));
+    return [ax + t*dx, ay + t*dy];
+  }
+
+  function snapToHallway(lat, lng) {
+    const geo = state.floorGeo;
+    if (!geo) return null;
+    const pt = [lng, lat];
+    const walls = geo.features.filter(f => f.properties?.type === "wall");
+    const inWall = walls.some(w => pointInPolygon(pt, w.geometry.coordinates[0]));
+    if (!inWall) return null;
+    // Find nearest point on any hallway linestring
+    const halls = geo.features.filter(f => f.properties?.type === "hallway");
+    let best = null, bestD = Infinity;
+    for (const h of halls) {
+      const coords = h.geometry.coordinates;
+      for (let i = 0; i < coords.length - 1; i++) {
+        const q = nearestPointOnSegment(pt, coords[i], coords[i+1]);
+        const d = (q[0]-pt[0])**2 + (q[1]-pt[1])**2;
+        if (d < bestD) { bestD = d; best = q; }
+      }
+    }
+    return best ? { lat: best[1], lng: best[0] } : null;
+  }
+
+  // ---------- Admin ----------
+  function openModal(id) { $("#" + id).hidden = false; }
+  function closeModal(id) { $("#" + id).hidden = true; }
+
+  document.querySelectorAll("[data-close]").forEach(b =>
+    b.addEventListener("click", () => closeModal(b.dataset.close))
+  );
+
+  $("#adminBtn").addEventListener("click", () => {
+    openModal("adminModal");
+    $("#adminLogin").hidden = false;
+    $("#adminPanel").hidden = true;
+    $("#adminPass").value = "";
+    $("#adminLoginErr").hidden = true;
+  });
+
+  $("#adminLoginBtn").addEventListener("click", () => {
+    const pass = localStorage.getItem(LS.adminPass) || ADMIN_PASSWORD;
+    if ($("#adminPass").value === pass) {
+      $("#adminLogin").hidden = true;
+      $("#adminPanel").hidden = false;
+      renderLandmarkList();
+    } else {
+      $("#adminLoginErr").hidden = false;
+    }
+  });
+  $("#adminPass").addEventListener("keydown", e => {
+    if (e.key === "Enter") $("#adminLoginBtn").click();
+  });
+  $("#adminLogoutBtn").addEventListener("click", () => {
+    $("#adminLogin").hidden = false;
+    $("#adminPanel").hidden = true;
+  });
+
+  $("#lmPaste").addEventListener("input", () => {
+    const c = parseCoords($("#lmPaste").value);
+    if (c) { $("#lmLat").value = c.lat; $("#lmLng").value = c.lng; }
+  });
+
+  $("#lmAddBtn").addEventListener("click", () => {
+    const name = $("#lmName").value.trim();
+    const lat = parseFloat($("#lmLat").value);
+    const lng = parseFloat($("#lmLng").value);
+    const err = $("#lmErr");
+    err.hidden = true;
+    if (!name) { err.textContent = "Name required."; err.hidden = false; return; }
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      err.textContent = "Valid coordinates required."; err.hidden = false; return;
+    }
+    const list = loadLandmarks();
+    list.push({ id: "lm_" + Date.now().toString(36), name, lat, lng });
+    saveLandmarks(list);
+    $("#lmName").value = ""; $("#lmPaste").value = "";
+    $("#lmLat").value = ""; $("#lmLng").value = "";
+    renderLandmarkMarkers(); renderLandmarkList(); refreshSearch();
+  });
+
+  function renderLandmarkList() {
+    const ul = $("#lmList");
+    const list = loadLandmarks();
+    if (list.length === 0) {
+      ul.innerHTML = `<li class="meta" style="justify-content:center">No landmarks yet.</li>`;
+      return;
+    }
+    ul.innerHTML = list.map(lm => `
+      <li data-testid="lm-item-${lm.id}">
+        <div>
+          <div>${escapeHtml(lm.name)}</div>
+          <div class="meta">${lm.lat.toFixed(5)}, ${lm.lng.toFixed(5)}</div>
+        </div>
+        <button data-id="${lm.id}" data-testid="lm-delete-${lm.id}" title="Delete">✕</button>
+      </li>`).join("");
+    ul.querySelectorAll("button[data-id]").forEach(b =>
+      b.addEventListener("click", () => {
+        const id = b.dataset.id;
+        saveLandmarks(loadLandmarks().filter(x => x.id !== id));
+        renderLandmarkMarkers(); renderLandmarkList(); refreshSearch();
+      })
+    );
+  }
+
+  // ---------- Debug ----------
+  $("#debugBtn").addEventListener("click", () => openModal("debugModal"));
+  $("#simNfcBtn").addEventListener("click", () => {
+    handleNfcPayload({ lat: 28.54412, lng: 77.33500, floor: 1, label: "E-BLOCK L1" });
+    closeModal("debugModal");
+  });
+  $("#simStepBtn").addEventListener("click", () => { if (ensureIndoor()) addStep(); });
+  $("#simStep10Btn").addEventListener("click", () => {
+    if (!ensureIndoor()) return;
+    for (let i = 0; i < 10; i++) addStep();
+  });
+  $("#simHeading").addEventListener("input", (e) => setHeading(parseInt(e.target.value, 10)));
+  $("#simTurnLBtn").addEventListener("click", () => { setHeading(state.heading - 15); $("#simHeading").value = Math.round(state.heading); });
+  $("#simTurnRBtn").addEventListener("click", () => { setHeading(state.heading + 15); $("#simHeading").value = Math.round(state.heading); });
+  $("#simGpsBtn").addEventListener("click", () => {
+    const lm = loadLandmarks().find(x => x.id === state.selectedLandmarkId) || loadLandmarks()[0];
+    if (!lm) { alert("Add a landmark first (Admin)."); return; }
+    // place user ~3m west of the gate
+    const p = offsetLatLng(lm.lat, lm.lng, -3, 0);
+    setUserPosition(p.lat, p.lng, { pan: true });
+    state.selectedLandmarkId = lm.id;
+    searchInput.value = lm.name;
+    checkArrival();
+    closeModal("debugModal");
+  });
+  $("#simResetBtn").addEventListener("click", () => {
+    exitIndoorMode();
+    $("#hudSteps").textContent = "0";
+    closeModal("debugModal");
+  });
+
+  function ensureIndoor() {
+    if (state.mode !== "INDOOR") {
+      alert("Enter Indoor mode first: tap NFC SCAN or Debug → Simulate NFC Tap.");
+      return false;
+    }
+    return true;
+  }
+
+  // ---------- NFC button + Resync ----------
+  $("#nfcBtn").addEventListener("click", startNfcScan);
+  $("#resyncBtn").addEventListener("click", () => {
+    if (state.mode === "INDOOR" && state.anchor) {
+      state.pdrOffsetMeters = { x: 0, y: 0 };
+      state.stepCount = 0;
+      $("#hudSteps").textContent = "0";
+      setUserPosition(state.anchor.lat, state.anchor.lng, { pan: true });
+    } else if (state.userLatLng) {
+      map.setView([state.userLatLng.lat, state.userLatLng.lng], 19);
+    } else {
+      alert("No position yet. Allow location or use Debug → Jump GPS.");
+    }
+  });
+
+  // ---------- Boot ----------
+  renderLandmarkMarkers();
+  refreshSearch();
+  setUserPosition(AMITY_NOIDA_CENTER[0], AMITY_NOIDA_CENTER[1], { pan: false });
+  startGeoWatch();
+
+  // Expose small debug hook
+  window.PCNS = { state, loadLandmarks, saveLandmarks, handleNfcPayload, addStep, setHeading };
+})();
