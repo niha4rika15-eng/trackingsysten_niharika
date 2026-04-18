@@ -12,6 +12,13 @@
 <body>
   <div id="map" data-testid="map-container"></div>
 
+  <!-- Training Mode global banner -->
+  <div id="trainingBanner" class="training-banner" data-testid="training-banner" hidden>
+    <span class="warn-dot"></span>
+    <strong>TRAINING MODE ACTIVE</strong>
+    <span class="muted">— Indoor mapping in progress. Markers will be saved globally.</span>
+  </div>
+
   <!-- Floating Search Bar -->
   <div class="top-bar">
     <div class="search-wrap">
@@ -36,7 +43,18 @@
       <div class="hud-label">HEADING</div>
       <div class="hud-value" id="hudHeading" data-testid="hud-heading">0°</div>
     </div>
+    <div class="hud-card hud-training" id="hudXY" data-testid="hud-xy" hidden>
+      <div class="hud-label">X / Y (m)</div>
+      <div class="hud-value hud-xy-value">
+        <span id="hudX">+0.00</span> / <span id="hudY">+0.00</span>
+      </div>
+    </div>
   </div>
+
+  <!-- Drop Marker floating button (Training Mode) -->
+  <button id="dropMarkerBtn" class="drop-marker-btn" data-testid="drop-marker-btn" hidden>
+    <span class="drop-pin">📍</span> Drop Marker here
+  </button>
 
   <!-- Arrival notification -->
   <div id="arrivalToast" class="toast" data-testid="arrival-toast" hidden>
@@ -88,9 +106,26 @@
             </div>
           </div>
 
+          <label>NFC UID <span class="muted">(optional, for auto-anchor)</span></label>
+          <div class="row">
+            <input id="lmUid" type="text" data-testid="landmark-uid-input" class="grow" placeholder="04:A2:3B:1C:… or paste manually" />
+            <button id="lmScanUidBtn" class="btn btn-ghost" data-testid="landmark-scan-uid-btn">Scan tag</button>
+          </div>
+          <p id="lmUidStatus" class="muted small" hidden></p>
+
           <button id="lmAddBtn" class="btn btn-primary" data-testid="landmark-add-btn">Add landmark</button>
           <p id="lmErr" class="err" hidden></p>
         </div>
+
+        <hr />
+        <div class="row" style="align-items:center;justify-content:space-between">
+          <label style="margin:0">Training Mode (Indoor Mapping)</label>
+          <label class="switch">
+            <input id="trainingToggle" type="checkbox" data-testid="training-toggle" />
+            <span class="slider-ui"></span>
+          </label>
+        </div>
+        <p class="muted small">Drop named markers at your current indoor X/Y position. Requires INDOOR mode.</p>
 
         <hr />
         <h3>Saved landmarks</h3>
@@ -112,6 +147,12 @@
         <button id="simNfcBtn" class="btn btn-primary" data-testid="sim-nfc-btn">
           Simulate NFC Tap (E-Block L1)
         </button>
+
+        <label>Simulate NFC Tap by UID</label>
+        <div class="row">
+          <input id="simUidInput" type="text" class="grow" data-testid="sim-uid-input" placeholder="04:A2:3B:1C:…" />
+          <button id="simUidBtn" class="btn btn-ghost" data-testid="sim-uid-btn">Tap</button>
+        </div>
 
         <div class="row">
           <button id="simStepBtn" class="btn btn-ghost" data-testid="sim-step-btn">+1 Step</button>

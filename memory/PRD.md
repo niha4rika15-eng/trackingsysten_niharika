@@ -24,8 +24,29 @@ Build a mobile-responsive hybrid navigation web app for Amity University that tr
 - Path snapping: point-in-polygon wall test + nearest-point-on-hallway-segment projection
 - Manual re-sync "I am here" button
 - Admin panel (password-protected, default `amity2026`): add landmarks via Google Maps URL or raw lat,lng; delete; persisted in localStorage
-- Debug menu: simulate NFC tap, +1/+10 steps, heading slider & ±15° turn buttons, jump GPS near selected landmark, reset to outdoor
+- Debug menu: simulate NFC tap, simulate NFC tap by UID, +1/+10 steps, heading slider & ±15° turn buttons, jump GPS near selected landmark, reset to outdoor
 - HUD: MODE / STEPS / HEADING cards
+
+## Feature additions (Jan 2026, iteration 2)
+### NFC UID Mapping
+- Admin form: **NFC UID** text field + **Scan tag** button (uses `NDEFReader` serialNumber)
+- On real NFC read, UID match is checked **first** (localStorage lookup, UID normalized — strips `:` and spaces, uppercases); if matched → confirm dialog → anchor to stored landmark lat/lng
+- Falls back to JSON payload parsing when UID is unknown (backward compatible)
+- Duplicate UID prevention on landmark add
+- Landmark list + map popup show **UID** badge when set
+
+### Training Mode (Indoor Mapping)
+- Toggle switch in Admin Panel (plum styled, 22px sliding thumb)
+- **Persisted** in localStorage (key `pcns.training`) so it survives reloads
+- When ON:
+  - Pulsing top banner "⚠ TRAINING MODE ACTIVE" (plum glow, impossible to miss)
+  - Floating **X/Y HUD card** (plum-bordered) showing live PDR offset in meters
+  - **Drop Marker** floating button (only appears when also in INDOOR mode)
+- Drop Marker prompts for name → saves landmark with `source:"training"`, `anchor:<label>`, `offset:{x,y}`, computed `lat/lng` from anchor + PDR offset
+- Training-sourced landmarks render with neon-white fill on the map and show a "TRAINING" badge in the admin list
+
+### Confirm-before-anchor
+- All NFC taps (real or simulated) now prompt a native `confirm()` dialog summarizing the target landmark before switching to Indoor mode — prevents accidental re-anchors
 
 ## Verified flows (via Playwright screenshot automation)
 1. Admin login ↔ lock

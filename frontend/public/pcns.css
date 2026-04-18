@@ -218,3 +218,84 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 14px 0; }
   .hud-value { font-size: 15px; }
   .btn-nfc { padding: 14px 22px; }
 }
+
+/* ---------- Training Mode ---------- */
+.training-banner {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 50;
+  background: linear-gradient(90deg, #1a0420, #2a0835 50%, #1a0420);
+  border-bottom: 2px solid var(--plum);
+  color: var(--neon);
+  padding: 8px 16px;
+  display: flex; align-items: center; gap: 10px; justify-content: center;
+  font-size: 12px; letter-spacing: 0.18em; text-transform: uppercase;
+  box-shadow: 0 0 30px rgba(155,48,255,0.55);
+  animation: trainingPulse 2s ease-in-out infinite;
+}
+.training-banner[hidden] { display: none; }
+.training-banner strong { color: var(--plum-2); text-shadow: 0 0 10px var(--plum); }
+.training-banner .muted { text-transform: none; letter-spacing: 0; font-size: 11px; }
+.warn-dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--plum); box-shadow: 0 0 12px var(--plum-2);
+  animation: pulse 1.4s infinite;
+}
+@keyframes trainingPulse {
+  0%, 100% { box-shadow: 0 0 30px rgba(155,48,255,0.45); }
+  50%      { box-shadow: 0 0 50px rgba(155,48,255,0.85); }
+}
+/* push UI below banner when active */
+body.training-on .top-bar { top: 48px; }
+body.training-on .hud { top: 112px; }
+
+.hud-training { border-color: var(--plum) !important; background: rgba(40,8,60,0.88) !important; }
+.hud-training[hidden] { display: none; }
+.hud-xy-value { font-size: 14px; letter-spacing: 0.04em; }
+.hud-xy-value span { color: var(--plum-2); font-variant-numeric: tabular-nums; }
+
+.drop-marker-btn {
+  position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%);
+  z-index: 25;
+  background: var(--plum); color: #fff; border: 2px solid var(--neon);
+  padding: 12px 22px; border-radius: 999px;
+  font: inherit; font-size: 13px; font-weight: 700;
+  letter-spacing: 0.12em; text-transform: uppercase;
+  box-shadow: 0 10px 30px rgba(155,48,255,0.6);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 8px;
+  animation: trainingPulse 2.4s ease-in-out infinite;
+}
+.drop-marker-btn[hidden] { display: none; }
+.drop-marker-btn:hover { filter: brightness(1.15); transform: translateX(-50%) translateY(-2px); }
+.drop-pin { filter: drop-shadow(0 0 4px var(--neon)); }
+
+/* Toggle switch */
+.switch {
+  position: relative; display: inline-block; width: 46px; height: 26px;
+  cursor: pointer;
+}
+.switch input { opacity: 0; width: 0; height: 0; }
+.slider-ui {
+  position: absolute; inset: 0;
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 999px;
+  transition: .25s;
+}
+.slider-ui::before {
+  content: ""; position: absolute;
+  width: 18px; height: 18px; left: 3px; top: 3px;
+  background: var(--muted); border-radius: 50%;
+  transition: .25s;
+}
+.switch input:checked + .slider-ui {
+  background: var(--plum-soft); border-color: var(--plum);
+  box-shadow: 0 0 14px rgba(155,48,255,0.6) inset;
+}
+.switch input:checked + .slider-ui::before {
+  transform: translateX(20px); background: var(--plum-2);
+  box-shadow: 0 0 10px var(--neon);
+}
+
+/* Training marker distinct pin */
+.lm-list .badge {
+  display: inline-block; font-size: 9px; letter-spacing: 0.15em;
+  padding: 2px 6px; border-radius: 4px; margin-left: 6px;
+  background: var(--plum-soft); color: var(--plum-2); border: 1px solid var(--plum);
+}

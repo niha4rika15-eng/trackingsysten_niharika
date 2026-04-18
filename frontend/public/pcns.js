@@ -15,6 +15,7 @@
   const LS = {
     landmarks: "pcns.landmarks",
     adminPass: "pcns.adminPass",
+    training: "pcns.training",
   };
 
   // ---------- State ----------
@@ -31,6 +32,8 @@
     lastStepTs: 0,
     // Floor plan
     floorGeo: null,
+    // Training mode
+    training: false,
     // Markers
     userMarker: null,
     headingMarker: null,
@@ -112,9 +115,18 @@
     state.landmarkMarkers.forEach(m => map.removeLayer(m));
     state.landmarkMarkers.clear();
     loadLandmarks().forEach(lm => {
+      const isTraining = lm.source === "training";
       const m = L.circleMarker([lm.lat, lm.lng], {
-        radius: 8, color: "#9B30FF", fillColor: "#b769ff", fillOpacity: 0.9, weight: 2,
-      }).bindPopup(`<b>${escapeHtml(lm.name)}</b><br/>${lm.lat.toFixed(5)}, ${lm.lng.toFixed(5)}`);
+        radius: isTraining ? 6 : 8,
+        color: isTraining ? "#f5f2ff" : "#9B30FF",
+        fillColor: isTraining ? "#9B30FF" : "#b769ff",
+        fillOpacity: 0.9, weight: 2,
+      }).bindPopup(
+        `<b>${escapeHtml(lm.name)}</b>` +
+        (isTraining ? ` <em style="color:#b769ff">[training]</em>` : "") +
+        `<br/>${lm.lat.toFixed(5)}, ${lm.lng.toFixed(5)}` +
+        (lm.uid ? `<br/><span style="color:#8a7ea3">UID: ${escapeHtml(lm.uid)}</span>` : "")
+      );
       m.addTo(map);
       state.landmarkMarkers.set(lm.id, m);
     });
@@ -209,6 +221,17 @@
   }
 
   // ---------- NFC Handover ----------
+  function normalizeUid(serial) {
+    if (!serial) return "";
+    return String(serial).toUpperCase().replace(/\s+/g, "").replace(/:/g, "");
+  }
+
+  function findLandmarkByUid(uid) {
+    if (!uid) return null;
+    const norm = normalizeUid(uid);
+    return loadLandmarks().find(lm => lm.uid && normalizeUid(lm.uid) === norm) || null;
+  }
+
   async function startNfcScan() {
     if (!("NDEFReader" in window)) {
       alert("Web NFC not supported on this device/browser. Use Debug → Simulate NFC Tap.");
@@ -218,30 +241,73 @@
       const reader = new window.NDEFReader();
       await reader.scan();
       reader.onreading = (event) => {
+        // 1) UID match takes priority
+        const uid = event.serialNumber;
+        const match = findLandmarkByUid(uid);
+        if (match) {
+          promptAnchorConfirm({
+            lat: match.lat, lng: match.lng, floor: match.floor ?? 1, label: match.name,
+          }, `Matched tag UID ${uid} → "${match.name}"`);
+          return;
+        }
+        // 2) Otherwise parse JSON payload
         for (const rec of event.message.records) {
           if (rec.recordType === "text" || rec.mediaType === "application/json") {
             try {
               const text = new TextDecoder().decode(rec.data);
               const payload = JSON.parse(text);
-              handleNfcPayload(payload);
+              promptAnchorConfirm(payload, `NFC tag payload received`);
               return;
-            } catch (e) { /* try next record */ }
+            } catch (e) { /* try next */ }
           }
         }
-        alert("NFC tag read but no valid JSON payload found.");
+        alert(`NFC tag read (UID: ${uid || "unknown"}) but no known UID or valid payload found.`);
       };
     } catch (e) {
       alert("NFC scan failed: " + e.message);
     }
   }
 
-  function handleNfcPayload(p) {
+  // Scan only the UID (used from Admin form)
+  async function scanUidOnly() {
+    if (!("NDEFReader" in window)) {
+      alert("Web NFC not supported. Enter UID manually.");
+      return null;
+    }
+    const statusEl = $("#lmUidStatus");
+    statusEl.hidden = false;
+    statusEl.textContent = "Waiting for tag… tap one now.";
+    try {
+      const reader = new window.NDEFReader();
+      await reader.scan();
+      return await new Promise((resolve) => {
+        reader.onreading = (ev) => {
+          const uid = ev.serialNumber || "";
+          resolve(uid);
+        };
+        setTimeout(() => resolve(null), 15000);
+      });
+    } catch (e) {
+      statusEl.textContent = "Scan failed: " + e.message;
+      return null;
+    }
+  }
+
+  function promptAnchorConfirm(p, reason) {
     if (typeof p?.lat !== "number" || typeof p?.lng !== "number") {
       alert("Invalid NFC payload. Expected {lat, lng, floor, label}.");
       return;
     }
-    enterIndoorMode(p);
+    const label = p.label || "(unnamed)";
+    const ok = confirm(
+      `${reason}\n\nAnchor you to:\n  ${label}\n  ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}` +
+      (p.floor != null ? `  (floor ${p.floor})` : "") +
+      `\n\nSwitch to Indoor Navigation?`
+    );
+    if (ok) enterIndoorMode(p);
   }
+
+  function handleNfcPayload(p) { promptAnchorConfirm(p, "NFC tag scanned"); }
 
   // ---------- Indoor / PDR ----------
   function enterIndoorMode(anchor) {
@@ -255,6 +321,8 @@
     setUserPosition(state.anchor.lat, state.anchor.lng, { pan: true });
     loadFloorGeo();
     startSensors();
+    updateDropMarkerVisibility();
+    updateTrainingHud();
   }
 
   function exitIndoorMode() {
@@ -264,6 +332,7 @@
     $("#hudMode").classList.remove("indoor");
     clearFloorGeo();
     stopSensors();
+    updateDropMarkerVisibility();
   }
 
   function updatePdrPosition() {
@@ -286,6 +355,14 @@
     state.pdrOffsetMeters.y += dy;
     $("#hudSteps").textContent = String(state.stepCount);
     updatePdrPosition();
+    updateTrainingHud();
+  }
+
+  function updateTrainingHud() {
+    if (!state.training) return;
+    const fmt = (n) => (n >= 0 ? "+" : "") + n.toFixed(2);
+    $("#hudX").textContent = fmt(state.pdrOffsetMeters.x);
+    $("#hudY").textContent = fmt(state.pdrOffsetMeters.y);
   }
 
   function setHeading(deg) {
@@ -440,21 +517,37 @@
     if (c) { $("#lmLat").value = c.lat; $("#lmLng").value = c.lng; }
   });
 
+  $("#lmScanUidBtn").addEventListener("click", async () => {
+    const uid = await scanUidOnly();
+    if (uid) {
+      $("#lmUid").value = uid;
+      $("#lmUidStatus").textContent = "Captured UID: " + uid;
+    } else {
+      $("#lmUidStatus").textContent = "No tag detected.";
+    }
+  });
+
   $("#lmAddBtn").addEventListener("click", () => {
     const name = $("#lmName").value.trim();
     const lat = parseFloat($("#lmLat").value);
     const lng = parseFloat($("#lmLng").value);
+    const uid = $("#lmUid").value.trim();
     const err = $("#lmErr");
     err.hidden = true;
     if (!name) { err.textContent = "Name required."; err.hidden = false; return; }
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       err.textContent = "Valid coordinates required."; err.hidden = false; return;
     }
+    // UID duplicate check
+    if (uid && findLandmarkByUid(uid)) {
+      err.textContent = "That UID is already mapped to another landmark."; err.hidden = false; return;
+    }
     const list = loadLandmarks();
-    list.push({ id: "lm_" + Date.now().toString(36), name, lat, lng });
+    list.push({ id: "lm_" + Date.now().toString(36), name, lat, lng, uid: uid || undefined });
     saveLandmarks(list);
     $("#lmName").value = ""; $("#lmPaste").value = "";
     $("#lmLat").value = ""; $("#lmLng").value = "";
+    $("#lmUid").value = ""; $("#lmUidStatus").hidden = true;
     renderLandmarkMarkers(); renderLandmarkList(); refreshSearch();
   });
 
@@ -468,8 +561,8 @@
     ul.innerHTML = list.map(lm => `
       <li data-testid="lm-item-${lm.id}">
         <div>
-          <div>${escapeHtml(lm.name)}</div>
-          <div class="meta">${lm.lat.toFixed(5)}, ${lm.lng.toFixed(5)}</div>
+          <div>${escapeHtml(lm.name)}${lm.source === "training" ? ' <span class="badge">TRAINING</span>' : ""}${lm.uid ? ' <span class="badge">UID</span>' : ""}</div>
+          <div class="meta">${lm.lat.toFixed(5)}, ${lm.lng.toFixed(5)}${lm.uid ? " · " + escapeHtml(lm.uid) : ""}</div>
         </div>
         <button data-id="${lm.id}" data-testid="lm-delete-${lm.id}" title="Delete">✕</button>
       </li>`).join("");
@@ -482,11 +575,71 @@
     );
   }
 
+  // ---------- Training Mode ----------
+  function setTrainingMode(on) {
+    state.training = !!on;
+    localStorage.setItem(LS.training, state.training ? "1" : "0");
+    document.body.classList.toggle("training-on", state.training);
+    $("#trainingBanner").hidden = !state.training;
+    $("#hudXY").hidden = !state.training;
+    // Drop marker only shows when training AND indoor
+    updateDropMarkerVisibility();
+    updateTrainingHud();
+    const tog = $("#trainingToggle");
+    if (tog) tog.checked = state.training;
+  }
+
+  function updateDropMarkerVisibility() {
+    $("#dropMarkerBtn").hidden = !(state.training && state.mode === "INDOOR");
+  }
+
+  $("#trainingToggle").addEventListener("change", (e) => setTrainingMode(e.target.checked));
+
+  $("#dropMarkerBtn").addEventListener("click", () => {
+    if (state.mode !== "INDOOR" || !state.anchor) {
+      alert("Enter Indoor mode (tap an NFC anchor) before dropping markers.");
+      return;
+    }
+    const suggested = `Marker @ (${state.pdrOffsetMeters.x.toFixed(1)}, ${state.pdrOffsetMeters.y.toFixed(1)})`;
+    const name = prompt("Name this indoor marker:", suggested);
+    if (!name || !name.trim()) return;
+    const { x, y } = state.pdrOffsetMeters;
+    const p = offsetLatLng(state.anchor.lat, state.anchor.lng, x, y);
+    const list = loadLandmarks();
+    list.push({
+      id: "lm_" + Date.now().toString(36),
+      name: name.trim(),
+      lat: p.lat, lng: p.lng,
+      floor: state.anchor.floor ?? 1,
+      source: "training",
+      anchor: state.anchor.label || null,
+      offset: { x: +x.toFixed(3), y: +y.toFixed(3) },
+    });
+    saveLandmarks(list);
+    renderLandmarkMarkers(); renderLandmarkList(); refreshSearch();
+  });
+
+  // Restore persisted training mode on boot (applied after boot section below)
+
   // ---------- Debug ----------
   $("#debugBtn").addEventListener("click", () => openModal("debugModal"));
   $("#simNfcBtn").addEventListener("click", () => {
     handleNfcPayload({ lat: 28.54412, lng: 77.33500, floor: 1, label: "E-BLOCK L1" });
     closeModal("debugModal");
+  });
+  $("#simUidBtn").addEventListener("click", () => {
+    const uid = $("#simUidInput").value.trim();
+    if (!uid) { alert("Enter a UID to simulate."); return; }
+    const match = findLandmarkByUid(uid);
+    if (match) {
+      closeModal("debugModal");
+      promptAnchorConfirm(
+        { lat: match.lat, lng: match.lng, floor: match.floor ?? 1, label: match.name },
+        `Matched tag UID ${uid} → "${match.name}"`
+      );
+    } else {
+      alert(`No landmark mapped to UID "${uid}". Add one in Admin first.`);
+    }
   });
   $("#simStepBtn").addEventListener("click", () => { if (ensureIndoor()) addStep(); });
   $("#simStep10Btn").addEventListener("click", () => {
@@ -510,6 +663,8 @@
   $("#simResetBtn").addEventListener("click", () => {
     exitIndoorMode();
     $("#hudSteps").textContent = "0";
+    state.pdrOffsetMeters = { x: 0, y: 0 };
+    updateTrainingHud();
     closeModal("debugModal");
   });
 
@@ -541,7 +696,9 @@
   refreshSearch();
   setUserPosition(AMITY_NOIDA_CENTER[0], AMITY_NOIDA_CENTER[1], { pan: false });
   startGeoWatch();
+  // Restore training mode persistence
+  setTrainingMode(localStorage.getItem(LS.training) === "1");
 
   // Expose small debug hook
-  window.PCNS = { state, loadLandmarks, saveLandmarks, handleNfcPayload, addStep, setHeading };
+  window.PCNS = { state, loadLandmarks, saveLandmarks, handleNfcPayload, addStep, setHeading, setTrainingMode };
 })();
