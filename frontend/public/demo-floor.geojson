@@ -4,7 +4,7 @@
   "features": [
     {
       "type": "Feature",
-      "properties": { "type": "wall" },
+      "properties": { "type": "wall", "floor": 1 },
       "geometry": {
         "type": "Polygon",
         "coordinates": [[
@@ -18,7 +18,7 @@
     },
     {
       "type": "Feature",
-      "properties": { "type": "wall" },
+      "properties": { "type": "wall", "floor": 1 },
       "geometry": {
         "type": "Polygon",
         "coordinates": [[
@@ -32,7 +32,7 @@
     },
     {
       "type": "Feature",
-      "properties": { "type": "hallway" },
+      "properties": { "type": "hallway", "floor": 1 },
       "geometry": {
         "type": "LineString",
         "coordinates": [
@@ -43,7 +43,7 @@
     },
     {
       "type": "Feature",
-      "properties": { "type": "hallway" },
+      "properties": { "type": "hallway", "floor": 1 },
       "geometry": {
         "type": "LineString",
         "coordinates": [

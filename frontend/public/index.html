@@ -52,9 +52,18 @@
   </div>
 
   <!-- Drop Marker floating button (Training Mode) -->
-  <button id="dropMarkerBtn" class="drop-marker-btn" data-testid="drop-marker-btn" hidden>
-    <span class="drop-pin">📍</span> Drop Marker here
-  </button>
+  <div class="drop-marker-group">
+    <div class="drop-floor-wrap" id="dropFloorWrap" data-testid="drop-floor-wrap" hidden>
+      <label>Floor</label>
+      <input id="dropFloor" type="number" step="1" value="0" data-testid="drop-floor-input" />
+    </div>
+    <button id="dropMarkerBtn" class="drop-marker-btn" data-testid="drop-marker-btn" hidden>
+      <span class="drop-pin">📍</span> Drop Marker here
+    </button>
+  </div>
+
+  <!-- Floor Switcher (Elevator) -->
+  <div class="floor-switch" id="floorSwitch" data-testid="floor-switch"></div>
 
   <!-- Arrival notification -->
   <div id="arrivalToast" class="toast" data-testid="arrival-toast" hidden>

@@ -34,6 +34,9 @@
     floorGeo: null,
     // Training mode
     training: false,
+    // Floor awareness
+    currentFloor: "ALL",          // "ALL" | integer (0 = Ground)
+    availableFloors: [0, 1, 2, 3], // default elevator set: G,1,2,3
     // Markers
     userMarker: null,
     headingMarker: null,
@@ -111,10 +114,17 @@
   }
 
   // ---------- Landmarks ----------
+  function landmarkOnCurrentFloor(lm) {
+    if (state.currentFloor === "ALL") return true;
+    // Landmarks without a floor are treated as outdoor / global (always shown)
+    if (lm.floor == null) return true;
+    return Number(lm.floor) === Number(state.currentFloor);
+  }
+
   function renderLandmarkMarkers() {
     state.landmarkMarkers.forEach(m => map.removeLayer(m));
     state.landmarkMarkers.clear();
-    loadLandmarks().forEach(lm => {
+    loadLandmarks().filter(landmarkOnCurrentFloor).forEach(lm => {
       const isTraining = lm.source === "training";
       const m = L.circleMarker([lm.lat, lm.lng], {
         radius: isTraining ? 6 : 8,
@@ -124,11 +134,54 @@
       }).bindPopup(
         `<b>${escapeHtml(lm.name)}</b>` +
         (isTraining ? ` <em style="color:#b769ff">[training]</em>` : "") +
+        (lm.floor != null ? ` <span style="color:#b769ff">· Floor ${lm.floor}</span>` : "") +
         `<br/>${lm.lat.toFixed(5)}, ${lm.lng.toFixed(5)}` +
         (lm.uid ? `<br/><span style="color:#8a7ea3">UID: ${escapeHtml(lm.uid)}</span>` : "")
       );
       m.addTo(map);
       state.landmarkMarkers.set(lm.id, m);
+    });
+  }
+
+  // ---------- Floor Switcher ----------
+  function floorLabel(f) { return f === 0 ? "G" : String(f); }
+
+  function renderFloorSwitch() {
+    const box = $("#floorSwitch");
+    const floors = [...state.availableFloors].sort((a, b) => b - a); // top-down: highest first
+    const btns = floors.map(f => `
+      <button class="floor-btn ${state.currentFloor === f ? "active" : ""}"
+              data-floor="${f}" data-testid="floor-btn-${f}" title="Floor ${floorLabel(f)}">
+        ${floorLabel(f)}
+      </button>`).join("");
+    const allBtn = `
+      <button class="floor-btn all-btn ${state.currentFloor === "ALL" ? "active" : ""}"
+              data-floor="ALL" data-testid="floor-btn-all" title="All floors">ALL</button>`;
+    box.innerHTML = btns + allBtn;
+    box.querySelectorAll("button[data-floor]").forEach(b =>
+      b.addEventListener("click", () => {
+        const f = b.dataset.floor;
+        setCurrentFloor(f === "ALL" ? "ALL" : Number(f));
+      })
+    );
+  }
+
+  function setCurrentFloor(f) {
+    state.currentFloor = f;
+    renderFloorSwitch();
+    renderLandmarkMarkers();
+    applyFloorFilterToGeo();
+    refreshSearch();
+  }
+
+  function applyFloorFilterToGeo() {
+    if (!floorLayer) return;
+    floorLayer.eachLayer(layer => {
+      const floor = layer.feature?.properties?.floor;
+      const shouldShow =
+        state.currentFloor === "ALL" || floor == null || Number(floor) === Number(state.currentFloor);
+      const el = layer.getElement ? layer.getElement() : null;
+      if (el) el.style.display = shouldShow ? "" : "none";
     });
   }
 
@@ -145,6 +198,7 @@
     const q = searchInput.value.trim().toLowerCase();
     const here = state.userLatLng;
     const items = loadLandmarks()
+      .filter(landmarkOnCurrentFloor)
       .map(lm => ({
         ...lm,
         dist: here ? haversine(here, lm) : null,
@@ -319,6 +373,9 @@
     $("#hudMode").classList.add("indoor");
     $("#arrivalToast").hidden = true;
     setUserPosition(state.anchor.lat, state.anchor.lng, { pan: true });
+    // Auto-switch floor to anchor floor + prefill drop-floor input
+    setCurrentFloor(Number(state.anchor.floor));
+    $("#dropFloor").value = String(state.anchor.floor);
     loadFloorGeo();
     startSensors();
     updateDropMarkerVisibility();
@@ -427,6 +484,7 @@
           ? { color: "#9B30FF", weight: 1, fillColor: "#241238", fillOpacity: 0.5 }
           : { color: "#f5f2ff", weight: 2, dashArray: "4 4" },
       }).addTo(map);
+      applyFloorFilterToGeo();
     } catch (e) { /* optional */ }
   }
   function clearFloorGeo() {
@@ -561,7 +619,7 @@
     ul.innerHTML = list.map(lm => `
       <li data-testid="lm-item-${lm.id}">
         <div>
-          <div>${escapeHtml(lm.name)}${lm.source === "training" ? ' <span class="badge">TRAINING</span>' : ""}${lm.uid ? ' <span class="badge">UID</span>' : ""}</div>
+          <div>${escapeHtml(lm.name)}${lm.source === "training" ? ' <span class="badge">TRAINING</span>' : ""}${lm.uid ? ' <span class="badge">UID</span>' : ""}${lm.floor != null ? ` <span class="badge">F${lm.floor}</span>` : ""}</div>
           <div class="meta">${lm.lat.toFixed(5)}, ${lm.lng.toFixed(5)}${lm.uid ? " · " + escapeHtml(lm.uid) : ""}</div>
         </div>
         <button data-id="${lm.id}" data-testid="lm-delete-${lm.id}" title="Delete">✕</button>
@@ -590,7 +648,9 @@
   }
 
   function updateDropMarkerVisibility() {
-    $("#dropMarkerBtn").hidden = !(state.training && state.mode === "INDOOR");
+    const show = state.training && state.mode === "INDOOR";
+    $("#dropMarkerBtn").hidden = !show;
+    $("#dropFloorWrap").hidden = !show;
   }
 
   $("#trainingToggle").addEventListener("change", (e) => setTrainingMode(e.target.checked));
@@ -600,7 +660,9 @@
       alert("Enter Indoor mode (tap an NFC anchor) before dropping markers.");
       return;
     }
-    const suggested = `Marker @ (${state.pdrOffsetMeters.x.toFixed(1)}, ${state.pdrOffsetMeters.y.toFixed(1)})`;
+    const floorInput = parseInt($("#dropFloor").value, 10);
+    const floor = Number.isFinite(floorInput) ? floorInput : (state.anchor.floor ?? 1);
+    const suggested = `Marker @ F${floor} (${state.pdrOffsetMeters.x.toFixed(1)}, ${state.pdrOffsetMeters.y.toFixed(1)})`;
     const name = prompt("Name this indoor marker:", suggested);
     if (!name || !name.trim()) return;
     const { x, y } = state.pdrOffsetMeters;
@@ -610,12 +672,18 @@
       id: "lm_" + Date.now().toString(36),
       name: name.trim(),
       lat: p.lat, lng: p.lng,
-      floor: state.anchor.floor ?? 1,
+      floor,
       source: "training",
       anchor: state.anchor.label || null,
       offset: { x: +x.toFixed(3), y: +y.toFixed(3) },
     });
     saveLandmarks(list);
+    // Ensure the floor is in the switcher (auto-register new floors)
+    if (!state.availableFloors.includes(floor)) {
+      state.availableFloors.push(floor);
+      state.availableFloors.sort((a, b) => a - b);
+      renderFloorSwitch();
+    }
     renderLandmarkMarkers(); renderLandmarkList(); refreshSearch();
   });
 
@@ -693,6 +761,7 @@
 
   // ---------- Boot ----------
   renderLandmarkMarkers();
+  renderFloorSwitch();
   refreshSearch();
   setUserPosition(AMITY_NOIDA_CENTER[0], AMITY_NOIDA_CENTER[1], { pan: false });
   startGeoWatch();
@@ -700,5 +769,5 @@
   setTrainingMode(localStorage.getItem(LS.training) === "1");
 
   // Expose small debug hook
-  window.PCNS = { state, loadLandmarks, saveLandmarks, handleNfcPayload, addStep, setHeading, setTrainingMode };
+  window.PCNS = { state, loadLandmarks, saveLandmarks, handleNfcPayload, addStep, setHeading, setTrainingMode, setCurrentFloor };
 })();

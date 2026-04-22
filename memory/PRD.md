@@ -48,6 +48,17 @@ Build a mobile-responsive hybrid navigation web app for Amity University that tr
 ### Confirm-before-anchor
 - All NFC taps (real or simulated) now prompt a native `confirm()` dialog summarizing the target landmark before switching to Indoor mode — prevents accidental re-anchors
 
+### Floor Awareness (Jan 2026, iteration 3)
+- Landmark schema extended with optional `floor` property (integer, 0 = Ground)
+- **Drop Marker HUD** now includes a **Floor Number** input (auto-filled from current anchor's floor; editable before dropping)
+- Dropped markers save `{lat, lng, floor, x, y, source, ...}` as one unified data point
+- **Floor Switcher** — right-side vertical elevator-style button group (G / 1 / 2 / 3 / ALL) in plum purple with neon active state
+  - Clicking a floor filters on-map landmarks + GeoJSON floor-plan features to that floor only
+  - Landmarks without a floor property (e.g., outdoor gates) always show — treated as "global"
+  - `availableFloors` auto-expands when a marker is dropped on a new floor
+  - Search results also filtered by current floor selection
+- Anchor tap via NFC/UID now auto-switches the elevator to that anchor's floor
+
 ## Verified flows (via Playwright screenshot automation)
 1. Admin login ↔ lock
 2. Google Maps URL (`?q=lat,lng`) auto-parsed into lat/lng fields
