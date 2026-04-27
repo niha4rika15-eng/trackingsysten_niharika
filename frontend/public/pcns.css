@@ -338,6 +338,12 @@ body.training-on .hud { top: 112px; }
   box-shadow: 0 0 10px var(--neon);
 }
 
+/* Floor heatmap dimmed elements */
+.heatmap-dim {
+  opacity: 0.2 !important;
+  transition: opacity .25s ease;
+}
+
 /* Training marker distinct pin */
 .lm-list .badge {
   display: inline-block; font-size: 9px; letter-spacing: 0.15em;

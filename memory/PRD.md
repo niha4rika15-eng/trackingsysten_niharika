@@ -59,6 +59,14 @@ Build a mobile-responsive hybrid navigation web app for Amity University that tr
   - Search results also filtered by current floor selection
 - Anchor tap via NFC/UID now auto-switches the elevator to that anchor's floor
 
+### Final MVP (Jan 2026, iteration 4 — symposium-ready)
+- **Floor Heatmap toggle** in admin: dims off-floor markers + GeoJSON to 20% opacity instead of hiding them — useful for verifying vertical alignment of stairwell anchors during training. Persisted in `localStorage.pcns.heatmap`.
+- **Export to CSV** button in admin: downloads all training markers (`name, lat, lng, floor, anchor, x, y`) as `pcns-training-<timestamp>.csv` for research documentation.
+- **Change Admin Password**: SHA-256 hashed (via `crypto.subtle.digest`) stored in `localStorage.pcns.adminPassHash`. Old plain-text key cleared on update. Login transparently uses hash if present, falls back to factory default `amity2026` only when no hash exists.
+- **Sanity check passed**: PDR formulas correct (0° heading × 10 steps × 0.7 m = +7 m North verified), NFC anchoring resets PDR offset to (0,0) and pins user marker to anchor lat/lng, all five localStorage keys (`landmarks`, `adminPassHash`, `training`, `heatmap`, `availableFloors via landmarks`) persist across reload.
+
+## MVP FINAL — symposium ready, no further backlog items.
+
 ## Verified flows (via Playwright screenshot automation)
 1. Admin login ↔ lock
 2. Google Maps URL (`?q=lat,lng`) auto-parsed into lat/lng fields

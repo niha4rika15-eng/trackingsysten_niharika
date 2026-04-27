@@ -14,8 +14,10 @@
 
   const LS = {
     landmarks: "pcns.landmarks",
-    adminPass: "pcns.adminPass",
+    adminPass: "pcns.adminPass",      // legacy plain text (back-compat)
+    adminHash: "pcns.adminPassHash",  // SHA-256 hex of password
     training: "pcns.training",
+    heatmap: "pcns.heatmap",
   };
 
   // ---------- State ----------
@@ -34,6 +36,8 @@
     floorGeo: null,
     // Training mode
     training: false,
+    // Heatmap mode (dim other floors instead of hiding)
+    heatmap: false,
     // Floor awareness
     currentFloor: "ALL",          // "ALL" | integer (0 = Ground)
     availableFloors: [0, 1, 2, 3], // default elevator set: G,1,2,3
@@ -116,7 +120,6 @@
   // ---------- Landmarks ----------
   function landmarkOnCurrentFloor(lm) {
     if (state.currentFloor === "ALL") return true;
-    // Landmarks without a floor are treated as outdoor / global (always shown)
     if (lm.floor == null) return true;
     return Number(lm.floor) === Number(state.currentFloor);
   }
@@ -124,13 +127,19 @@
   function renderLandmarkMarkers() {
     state.landmarkMarkers.forEach(m => map.removeLayer(m));
     state.landmarkMarkers.clear();
-    loadLandmarks().filter(landmarkOnCurrentFloor).forEach(lm => {
+    const all = loadLandmarks();
+    // In heatmap mode, render all but dim the off-floor ones; otherwise filter.
+    const list = state.heatmap ? all : all.filter(landmarkOnCurrentFloor);
+    list.forEach(lm => {
       const isTraining = lm.source === "training";
+      const offFloor = state.heatmap && !landmarkOnCurrentFloor(lm);
       const m = L.circleMarker([lm.lat, lm.lng], {
         radius: isTraining ? 6 : 8,
         color: isTraining ? "#f5f2ff" : "#9B30FF",
         fillColor: isTraining ? "#9B30FF" : "#b769ff",
-        fillOpacity: 0.9, weight: 2,
+        fillOpacity: offFloor ? 0.18 : 0.9,
+        opacity:     offFloor ? 0.20 : 1,
+        weight: 2,
       }).bindPopup(
         `<b>${escapeHtml(lm.name)}</b>` +
         (isTraining ? ` <em style="color:#b769ff">[training]</em>` : "") +
@@ -178,10 +187,17 @@
     if (!floorLayer) return;
     floorLayer.eachLayer(layer => {
       const floor = layer.feature?.properties?.floor;
-      const shouldShow =
+      const onFloor =
         state.currentFloor === "ALL" || floor == null || Number(floor) === Number(state.currentFloor);
       const el = layer.getElement ? layer.getElement() : null;
-      if (el) el.style.display = shouldShow ? "" : "none";
+      if (!el) return;
+      if (state.heatmap) {
+        el.style.display = "";
+        el.classList.toggle("heatmap-dim", !onFloor);
+      } else {
+        el.style.display = onFloor ? "" : "none";
+        el.classList.remove("heatmap-dim");
+      }
     });
   }
 
@@ -552,9 +568,27 @@
     $("#adminLoginErr").hidden = true;
   });
 
-  $("#adminLoginBtn").addEventListener("click", () => {
-    const pass = localStorage.getItem(LS.adminPass) || ADMIN_PASSWORD;
-    if ($("#adminPass").value === pass) {
+  // ---------- Password hashing ----------
+  async function sha256Hex(text) {
+    const buf = new TextEncoder().encode(text);
+    const hash = await crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(hash))
+      .map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+  async function verifyAdminPass(input) {
+    const storedHash = localStorage.getItem(LS.adminHash);
+    if (storedHash) {
+      const h = await sha256Hex(input);
+      return h === storedHash;
+    }
+    // Legacy plain (or factory default fallback)
+    const legacy = localStorage.getItem(LS.adminPass) || ADMIN_PASSWORD;
+    return input === legacy;
+  }
+
+  $("#adminLoginBtn").addEventListener("click", async () => {
+    const ok = await verifyAdminPass($("#adminPass").value);
+    if (ok) {
       $("#adminLogin").hidden = true;
       $("#adminPanel").hidden = false;
       renderLandmarkList();
@@ -654,6 +688,59 @@
   }
 
   $("#trainingToggle").addEventListener("change", (e) => setTrainingMode(e.target.checked));
+
+  // ---------- Floor Heatmap ----------
+  function setHeatmapMode(on) {
+    state.heatmap = !!on;
+    localStorage.setItem(LS.heatmap, state.heatmap ? "1" : "0");
+    const tog = $("#heatmapToggle");
+    if (tog) tog.checked = state.heatmap;
+    renderLandmarkMarkers();
+    applyFloorFilterToGeo();
+  }
+  $("#heatmapToggle").addEventListener("change", (e) => setHeatmapMode(e.target.checked));
+
+  // ---------- CSV Export ----------
+  function csvCell(v) {
+    if (v == null) return "";
+    const s = String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+  $("#exportCsvBtn").addEventListener("click", () => {
+    const training = loadLandmarks().filter(l => l.source === "training");
+    if (training.length === 0) {
+      alert("No training markers to export yet.");
+      return;
+    }
+    const header = ["name", "lat", "lng", "floor", "anchor", "x", "y"];
+    const rows = training.map(l => [
+      l.name, l.lat, l.lng, l.floor ?? "", l.anchor ?? "",
+      l.offset?.x ?? "", l.offset?.y ?? "",
+    ].map(csvCell).join(","));
+    const csv = header.join(",") + "\n" + rows.join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    a.download = `pcns-training-${stamp}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  // ---------- Change Admin Password ----------
+  $("#changePassBtn").addEventListener("click", async () => {
+    const status = $("#passStatus");
+    const a = $("#newPass").value;
+    const b = $("#newPass2").value;
+    status.hidden = false;
+    if (!a || a.length < 4) { status.textContent = "Password must be at least 4 characters."; return; }
+    if (a !== b) { status.textContent = "Passwords do not match."; return; }
+    const hash = await sha256Hex(a);
+    localStorage.setItem(LS.adminHash, hash);
+    localStorage.removeItem(LS.adminPass); // clear legacy plain
+    $("#newPass").value = ""; $("#newPass2").value = "";
+    status.textContent = "Password updated. Hash stored locally.";
+  });
 
   $("#dropMarkerBtn").addEventListener("click", () => {
     if (state.mode !== "INDOOR" || !state.anchor) {
@@ -767,7 +854,8 @@
   startGeoWatch();
   // Restore training mode persistence
   setTrainingMode(localStorage.getItem(LS.training) === "1");
+  setHeatmapMode(localStorage.getItem(LS.heatmap) === "1");
 
   // Expose small debug hook
-  window.PCNS = { state, loadLandmarks, saveLandmarks, handleNfcPayload, addStep, setHeading, setTrainingMode, setCurrentFloor };
+  window.PCNS = { state, loadLandmarks, saveLandmarks, handleNfcPayload, addStep, setHeading, setTrainingMode, setCurrentFloor, setHeatmapMode };
 })();

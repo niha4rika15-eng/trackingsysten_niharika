@@ -136,6 +136,28 @@
         </div>
         <p class="muted small">Drop named markers at your current indoor X/Y position. Requires INDOOR mode.</p>
 
+        <div class="row" style="align-items:center;justify-content:space-between">
+          <label style="margin:0">Floor Heatmap (vertical alignment)</label>
+          <label class="switch">
+            <input id="heatmapToggle" type="checkbox" data-testid="heatmap-toggle" />
+            <span class="slider-ui"></span>
+          </label>
+        </div>
+        <p class="muted small">Dim other floors to 20% instead of hiding them — useful for stairwell/anchor alignment.</p>
+
+        <hr />
+        <h3>Data</h3>
+        <button id="exportCsvBtn" class="btn btn-ghost" data-testid="export-csv-btn">Export training markers (CSV)</button>
+
+        <hr />
+        <h3>Change admin password</h3>
+        <div class="stack">
+          <input id="newPass" type="password" placeholder="New password (min 4 chars)" data-testid="new-pass-input" />
+          <input id="newPass2" type="password" placeholder="Confirm new password" data-testid="new-pass-confirm-input" />
+          <button id="changePassBtn" class="btn btn-ghost" data-testid="change-pass-btn">Update password</button>
+          <p id="passStatus" class="muted small" hidden></p>
+        </div>
+
         <hr />
         <h3>Saved landmarks</h3>
         <ul id="lmList" class="lm-list" data-testid="landmark-list"></ul>
