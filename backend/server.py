@@ -1,3 +1,4 @@
+
 """Minimal FastAPI backend for PCNS. Frontend is pure vanilla JS using browser APIs + localStorage.
 Backend exposes health check only; app is client-side.
 """
